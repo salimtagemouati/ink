@@ -20,7 +20,12 @@
       </div>
     </header>
     <main class="wrap">
-      <section class="top">
+      <nav aria-label="Experiment tools" class="tools">
+<div><label for="runs">Experiment</label><select id="runs"></select></div>
+<button id="create">+ New experiment</button><button id="snapshot">Snapshot</button><button id="compare">Compare</button><button id="profile">Profile CPU</button><button id="manifest">Export JSON</button>
+</nav>
+<div role="status" id="notice"></div>
+<section class="top">
         <div>
           <h1 id="name">Checkpoint</h1>
           <p id="meta"></p>
@@ -32,6 +37,7 @@
             <option value="2500">2,500 steps</option>
             <option value="5000">5,000 steps</option>
           </select>
+          <button id="stop" hidden>Stop &amp; save</button>
           <button id="train" disabled>
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M3 1l12 7-12 7Z" fill="currentColor" /></svg
@@ -97,7 +103,11 @@
             >
           </div>
         </section>
-        <section class="generate panel">
+        <section class="panel diagnostics">
+<div class="line"><h2>Training diagnostics</h2><span id="diagStep"></span></div>
+<div id="metrics"></div>
+<p id="metricNote"></p></section>
+<section class="generate panel">
           <div class="controls">
             <h2>Generate text</h2>
             <form>
@@ -160,8 +170,47 @@ Alice was beginning to get very tired</textarea>
             </p>
           </div>
         </section>
-      </div>
-      <footer><span id="detail"></span><span>Ink · C++20</span></footer>
+<section class="panel inspection">
+<div class="line"><h2>Token inspector</h2><span id="probeStep"></span></div>
+<p>Pick a prompt token to see the next-token distribution at that position, before temperature or top-k filtering. Dots represent spaces.</p>
+<div class="split"><div><div id="pieces"></div><p id="tokenNote"></p></div>
+<div><strong id="predict"></strong><div id="predictions"></div></div></div>
+</section>
+</div>
+<footer><span id="detail"></span><span>Ink · C++20</span></footer>
     </main>
+<dialog id="setup" aria-labelledby="newTitle">
+<div class="line"><h2 id="newTitle">New experiment</h2><button type="button" class="close" aria-label="Close">×</button></div>
+<form id="architecture">
+<label>Experiment name<input name="name" required maxlength="40" pattern="[A-Za-z0-9_\-]+" placeholder="alice-02"></label>
+<label>UTF-8 dataset · Optional<input id="dataset" type="file" accept=".txt,text/plain"></label>
+<p>Defaults to Alice. A custom file stays on this Mac in the experiment folder. Limit 4 MiB. The final 10% of bytes is reserved for validation.</p>
+<fieldset><legend>Decoder</legend>
+<label>Width<input name="width" type="number" value="64" min="4" max="320" required></label>
+<label>Layers<input name="layers" type="number" value="2" min="1" max="8" required></label>
+<label>Heads<input name="heads" type="number" value="4" min="1" max="16" required></label>
+<label>Context<input name="context" type="number" value="48" min="4" max="128" required></label>
+<label>Vocabulary<input name="vocab" type="number" value="512" min="256" max="2048" required></label>
+<label>Weights<select name="tied"><option value="0">Separate</option><option value="1">Tied</option></select></label>
+</fieldset>
+<fieldset><legend>Optimization</legend>
+<label>Optimizer<select name="optimizer"><option value="adamw">AdamW</option><option value="sgd">SGD</option></select></label>
+<label>Peak LR<input name="lr" type="number" value="0.002" min="0.000001" max="0.1" step="any" required></label>
+<label>Updates<input name="steps" type="number" value="500" min="1" max="5000" required></label>
+<label>Batch<input name="batch" type="number" min="1" max="8" value="4" required></label>
+<label>Accumulate<input name="accum" type="number" min="1" max="8" value="1" required></label>
+<label>Seed<input name="seed" type="number" min="0" max="2147483647" value="42" required></label>
+<label>Warmup steps<input name="warmup" type="number" min="0" max="5000" value="0" required></label>
+<label>Cosine end step<input name="cosine" type="number" min="0" max="5000" value="0" required></label>
+</fieldset>
+<p>Zero disables each schedule. Cosine decay ends at 10% of the peak rate.</p>
+<p id="configError" role="alert"></p>
+<button id="start">Start training</button>
+</form></dialog>
+<dialog id="results" aria-labelledby="resTitle">
+<div class="line"><h2 id="resTitle"></h2><button class="close" aria-label="Close">×</button></div>
+<label id="versus">Compare with <select id="other"></select></label>
+<div id="outputTable"></div><p id="caption"></p>
+</dialog>
   </body>
 </html>

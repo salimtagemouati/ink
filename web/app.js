@@ -7,6 +7,8 @@ let state,
   busy = false,
   pending = false,
   requestId = 0;
+let nextTimer,
+  revision = 0;
 let selected = -1,
   cell = null,
   historyRows = [],
@@ -25,7 +27,7 @@ async function api(path, body) {
       ? {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ...body, active: state?.active }),
         }
       : {},
   );
@@ -41,16 +43,43 @@ function options(id, n, name) {
   );
 }
 function buttons() {
-  $("train").disabled = !state || state.training || pending;
+  const locked = !state || state.training || pending || state.profiling;
+  for (const key of [
+    "create",
+    "snapshot",
+    "compare",
+    "profile",
+    "runs",
+    "manifest",
+  ])
+    $(key).disabled = locked;
+  $("train").disabled = locked || state.readonly;
+  $("stop").hidden = !state?.training;
+  $("train").hidden = $("steps").hidden =
+    !!state?.training || !!state?.readonly;
   $("steps").disabled = $("train").disabled;
   $("train").querySelector("span").textContent =
     pending || state?.training ? "Training…" : "Continue training";
-  $("generate").disabled = !state || busy;
-  for (const key of ["layer", "head"]) $(key).disabled = !state || busy;
+  $("generate").disabled = !state?.ready || busy;
+  for (const key of ["layer", "head"]) $(key).disabled = !state?.ready || busy;
 }
 function render() {
   const s = state;
   $("name").textContent = s.name;
+  if (!s.catalog.includes(s.active)) s.catalog.push(s.active);
+  populate($("runs"), s.catalog, s.active);
+  $("notice").textContent = !s.ready
+    ? "Preparing the tokenizer and first checkpoint…"
+    : s.readonly
+      ? "Read-only checkpoint. Select a working experiment to train."
+      : "";
+  document.querySelector(".grid").hidden = !s.ready;
+  if (!s.ready) {
+    $("meta").textContent = "";
+    $("detail").textContent = "";
+    buttons();
+    return;
+  }
   $("meta").textContent =
     fmt(s.params) +
     " parameters  ·  " +
@@ -69,41 +98,74 @@ function render() {
     s.batch +
     "  ·  " +
     s.optimizer +
-    "  ·  Learning rate " +
+    " × " +
+    s.accum +
+    "  ·  Peak learning rate " +
     s.lr;
   options("layer", s.layers, "Layer");
   options("head", s.heads, "Head");
   buttons();
-  $("status").textContent = s.training ? "Training locally" : "Local CPU";
+  $("status").textContent = s.training
+    ? "Training locally"
+    : s.profiling
+      ? "Profiling CPU"
+      : "Local CPU";
   $("dot").className = s.training ? "active" : "ok";
   if (s.error) error(s.error);
   drawChart();
 }
 async function poll() {
+  const rev = ++revision;
+  clearTimeout(nextTimer);
   try {
     const before = state;
     const next = await api("state");
+    if (rev !== revision) return;
     state = next;
+    const changed =
+      !before || before.active !== next.active || before.ready !== next.ready;
     if (
-      !before ||
+      changed ||
+      before.profiling !== next.profiling ||
+      before.catalog.join() !== next.catalog.join() ||
       next.step !== before.step ||
       next.training !== before.training ||
       next.error !== before.error ||
       next.name !== before.name
     ) {
-      if (!before) error("");
+      if (changed || (!next.error && before?.error)) error("");
+      if (changed) {
+        requestId++;
+        busy = false;
+        probe = null;
+        submitted = null;
+        for (const key of [
+          "pieces",
+          "predictions",
+          "probeStep",
+          "tokenNote",
+          "predict",
+          "prefix",
+          "completion",
+          "sampleInfo",
+        ])
+          $(key).replaceChildren();
+        drawMap();
+      }
       selected = -1;
       render();
-      if (!before) document.querySelector("form").requestSubmit();
+      if (changed && next.ready && !next.error)
+        document.querySelector("form").requestSubmit();
     }
   } catch (e) {
+    if (rev !== revision) return;
     state = null;
     $("status").textContent = "Disconnected";
     $("dot").className = "";
     buttons();
     error("Unable to read checkpoint. " + e.message);
   }
-  setTimeout(poll, state?.training || pending ? 160 : 850);
+  nextTimer = setTimeout(poll, state?.training || pending ? 160 : 850);
 }
 $("train").onclick = async () => {
   pending = true;
@@ -111,10 +173,7 @@ $("train").onclick = async () => {
   error("");
   try {
     await api("train", { steps: +$("steps").value });
-    if (state) {
-      state.training = true;
-      render();
-    }
+    await poll();
   } catch (e) {
     error(e.message);
   } finally {
@@ -143,9 +202,11 @@ async function submit(generate) {
         args.tokens + " tokens · Step " + fmt(result.step);
     }
     probe = result;
+    tokenView();
     cell = null;
     drawMap();
   } catch (e) {
+    if (id !== requestId) return;
     error(e.message);
     probe = null;
     drawMap();
@@ -200,7 +261,7 @@ function line(c, x, y, xx, yy, color) {
   c.stroke();
 }
 function drawChart() {
-  if (!state) return;
+  if (!state?.ready) return;
   const { c, w, h } = canvas("chart");
   const span = +$("range").value;
   const rows = (historyRows = state.history.filter(
@@ -210,6 +271,7 @@ function drawChart() {
   const first = rows[0][0],
     last = rows.at(-1)[0];
   const [step, train, val, speed] = rows[selected] || rows.at(-1);
+  diagnostics(rows[selected] || rows.at(-1));
   $("tr").textContent = train.toFixed(3);
   $("va").textContent = val.toFixed(3);
   $("step").textContent = fmt(step);
@@ -394,4 +456,238 @@ $("map").onblur = $("map").onpointerleave = () => {
 };
 new ResizeObserver(drawChart).observe($("chart").parentElement);
 new ResizeObserver(drawMap).observe($("map").parentElement);
+
+function populate(el, keys, value) {
+  el.replaceChildren(
+    ...keys.map(
+      (k) =>
+        new Option(
+          k === "working"
+            ? "Working copy"
+            : k === "baseline"
+              ? "Bundled baseline"
+              : k,
+          k,
+        ),
+    ),
+  );
+  if (value) el.value = value;
+}
+function node(tag, text) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  return e;
+}
+function diagnostics(row) {
+  const [step, , , , grad, rms, rate, f, b, u, mem] = row;
+  $("diagStep").textContent = "Step " + fmt(step);
+  const data = [
+    ["Gradient norm", step ? grad.toFixed(3) : "—"],
+    ["Residual RMS", f ? rms.toFixed(3) : "—"],
+    ["Learning rate", step ? rate.toPrecision(3) : "—"],
+    ["Forward", f ? f.toFixed(2) + " ms" : "—"],
+    ["Backward", b ? b.toFixed(2) + " ms" : "—"],
+    ["Update", u ? u.toFixed(2) + " ms" : "—"],
+    ["Peak RSS", mem ? mem.toFixed(1) + " MiB" : "—"],
+  ];
+  $("metrics").replaceChildren(
+    ...data.map(([label, value]) => {
+      const e = node("div", label);
+      e.append(node("strong", value));
+      return e;
+    }),
+  );
+  $("metricNote").textContent =
+    (f
+      ? "Pre-clip norm over the update. Residual RMS on the final microbatch. Phase times are means per update since launch."
+      : "The original checkpoint or initial evaluation has no phase timings or training activations.") +
+    " Chart speed excludes evaluation and saves.";
+}
+function tokenView() {
+  $("probeStep").textContent =
+    "Step " + fmt(probe.step) + " · Prompt RMS " + probe.rms.toFixed(3);
+  const pieces = probe.tokens.map((piece, i) => {
+    const el = node("button", label(piece) + " ");
+    el.append(node("small", probe.ids[i]));
+    el.onclick = () => choose(i);
+    return el;
+  });
+  function choose(i) {
+    pieces.forEach((p, j) => p.setAttribute("aria-pressed", String(i === j)));
+    $("predict").textContent =
+      "After " + label(probe.tokens[i]) + " · Position " + (i + 1);
+    $("predictions").replaceChildren(
+      ...probe.predictions[i].map(([id, token, p]) => {
+        const el = document.createElement("div");
+        const m = document.createElement("meter");
+        m.value = p;
+        m.max = 1;
+        m.setAttribute("aria-label", label(token));
+        el.append(
+          node("span", label(token) + "  #" + id),
+          m,
+          node("span", (p * 100).toFixed(2) + "%"),
+        );
+        return el;
+      }),
+    );
+  }
+  $("pieces").replaceChildren(...pieces);
+  $("tokenNote").textContent =
+    pieces.length +
+    " BPE tokens shown · Last " +
+    state.context +
+    " positions at most. Each chip shows its byte-pair token and ID.";
+  choose(pieces.length - 1);
+}
+document
+  .querySelectorAll(".close")
+  .forEach((el) => (el.onclick = () => el.closest("dialog").close()));
+$("create").onclick = () => {
+  $("configError").textContent = "";
+  $("setup").showModal();
+};
+$("architecture").onsubmit = async (event) => {
+  event.preventDefault();
+  $("start").disabled = true;
+  try {
+    const cfg = Object.fromEntries(new FormData(event.target));
+    for (const k of Object.keys(cfg))
+      if (!["name", "optimizer"].includes(k)) cfg[k] = Number(cfg[k]);
+    const file = $("dataset").files[0];
+    if (file) {
+      if (file.size > 4194304) throw Error("Choose a file up to 4 MiB.");
+      cfg.text = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(await file.arrayBuffer());
+    }
+    await api("create", cfg);
+    $("setup").close();
+    await poll();
+  } catch (e) {
+    $("configError").textContent = e.message;
+  } finally {
+    $("start").disabled = false;
+  }
+};
+async function action(key, args = {}) {
+  error("");
+  pending = true;
+  buttons();
+  try {
+    const res = await api(key, args);
+    await poll();
+    if (key === "snapshot")
+      $("notice").textContent =
+        "Saved " + res.name + " in the experiment list.";
+  } catch (e) {
+    error(e.message);
+    if (state) $("runs").value = state.active;
+  } finally {
+    pending = false;
+    buttons();
+  }
+}
+$("runs").onchange = () => action("select", { name: $("runs").value });
+$("snapshot").onclick = () => action("snapshot");
+$("stop").onclick = () => action("stop");
+$("manifest").onclick = async () => {
+  try {
+    const info = await api("manifest", { name: state.active });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([JSON.stringify(info, null, 2)], { type: "application/json" }),
+    );
+    a.download = state.active + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) {
+    error(e.message);
+  }
+};
+function table(rows) {
+  const t = document.createElement("table");
+  rows.forEach((cells, i) => {
+    const tr = document.createElement("tr");
+    cells.forEach((val, j) => tr.append(node(!i || !j ? "th" : "td", val)));
+    t.append(tr);
+  });
+  $("outputTable").replaceChildren(t);
+}
+function dialog(title, compare) {
+  $("resTitle").textContent = title;
+  $("versus").hidden = !compare;
+  $("caption").textContent = "Measuring…";
+  $("outputTable").replaceChildren();
+  $("results").showModal();
+}
+$("profile").onclick = async () => {
+  dialog("CPU benchmark", false);
+  try {
+    const data = await api("profile", {});
+    table([
+      ["Backend", "Forward ms", "Backward ms", "Update ms", "Tokens/s"],
+      ...data.rows.map((r) => [
+        r.backend,
+        r.forward_ms,
+        r.backward_ms,
+        r.update_ms,
+        fmt(Math.round(+r.tokens_s)),
+      ]),
+    ]);
+    $("caption").textContent =
+      data.machine +
+      " · Fixed 167,552-parameter workload. Three warmups and 20 timed synthetic training updates per backend. No evaluation or checkpoint writes.";
+  } catch (e) {
+    $("caption").textContent = e.message;
+  }
+};
+let comparison = 0;
+$("other").onchange = async () => {
+  const ticket = ++comparison;
+  $("outputTable").replaceChildren();
+  $("caption").textContent = "Loading checkpoint…";
+  try {
+    const a = state,
+      b = await api("compare", { name: $("other").value });
+    if (ticket !== comparison) return;
+    const metrics = (s) => s.history.at(-1);
+    table([
+      ["Checkpoint", a.name, $("other").value],
+      ...[
+        ["Parameters", (s) => fmt(s.params)],
+        ["Layers × width", (s) => s.layers + " × " + s.width],
+        ["Heads", (s) => s.heads],
+        ["Context", (s) => s.context],
+        ["Vocabulary", (s) => s.vocab],
+        ["Tied", (s) => (s.tied ? "Yes" : "No")],
+        ["Optimizer", (s) => s.optimizer],
+        ["Steps", (s) => fmt(s.step)],
+        ["Targets", (s) => fmt(s.step * s.batch * s.accum * s.context)],
+        ["Train loss", (s) => metrics(s)[1].toFixed(4)],
+        ["Monitor loss", (s) => metrics(s)[2].toFixed(4)],
+        ["Last train tok/s", (s) => fmt(Math.round(metrics(s)[3]))],
+        ["Data encoding", (s) => (s.chunked ? "1 MiB chunks" : "Whole split")],
+        ["Corpus ID", (s) => s.hash],
+      ].map(([k, fn]) => [k, fn(a), fn(b)]),
+    ]);
+    $("caption").textContent =
+      a.hash === b.hash &&
+      a.context === b.context &&
+      a.tokenizer === b.tokenizer
+        ? "Same corpus, merges and context. Check target budgets and, for datasets above 1 MiB, the chunking policy."
+        : "Corpus, tokenizer or context differs. Avoid direct loss comparisons.";
+  } catch (e) {
+    $("caption").textContent = e.message;
+  }
+};
+$("compare").onclick = () => {
+  dialog("Compare checkpoints", true);
+  populate(
+    $("other"),
+    state.catalog.filter((k) => k !== state.active),
+  );
+  $("other").onchange();
+};
 poll();
