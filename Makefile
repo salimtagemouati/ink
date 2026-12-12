@@ -35,3 +35,10 @@ clean:
 .PHONY: reproduce
 reproduce: bin/ink
 	python3 tests/reproduce.py
+
+PYTHON ?= python3
+.PHONY: oracle
+bin/oracle: tests/oracle.cpp $(HEADERS) | bin
+	$(CXX) $(FLAGS) $(CXXFLAGS) $< -o $@ $(LIBS)
+oracle: bin/oracle
+	$(PYTHON) tests/oracle.py

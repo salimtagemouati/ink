@@ -1,0 +1,39 @@
+rm -rf bin
+mkdir -p bin
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O3 -DNDEBUG tests/tests.cpp -o bin/tests -framework Accelerate
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O3 -DNDEBUG src/main.cpp -o bin/ink -framework Accelerate
+bin/tests
+ops checked=42 max_abs=2.9847e-05 relative_l2=0.000105252
+attention checked=72 max_abs=3.82848e-05 relative_l2=0.000333152
+decoder checked=2276 max_abs=0.000202904 relative_l2=0.000699053
+overfit 5.98271 -> 0.00265709
+all C++ tests passed
+python3 tests/integration.py
+CLI, example checkpoint and loopback integration tests passed
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/tests.cpp -o bin/sanitize -framework Accelerate
+bin/sanitize
+ops checked=42 max_abs=2.9847e-05 relative_l2=0.000105252
+attention checked=72 max_abs=3.82848e-05 relative_l2=0.000333152
+decoder checked=2276 max_abs=0.000202904 relative_l2=0.000699053
+overfit 5.98271 -> 0.00265709
+all C++ tests passed
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O3 -fobjc-arc src/metal.mm -o bin/metal -framework Accelerate -framework Foundation -framework Metal
+bin/metal
+device,m,k,n,blas_us,metal_sync_us,metal_batch16_us,max_abs
+Apple M5,192,64,192,2.79833,425.682,83.9503,0
+Apple M5,192,64,256,5.39389,333.042,72.2133,0
+Apple M5,192,64,512,11.4925,385.489,123.221,0
+Apple M5,512,512,512,173.938,2402.56,531.534,0
+backend,parallel,steps,params,forward_ms,backward_ms,update_ms,tokens_s,peak_MiB,last_loss
+portable,0,100,167552,2.4502,8.2613,0.1883,17603.0048,14.8438,3.2941
+neon,0,100,167552,3.1699,8.7153,0.1834,15900.8801,19.7031,3.2941
+blas,0,100,167552,0.7173,0.4679,0.1752,140749.4358,20.3125,3.2938
+blas+gcd,1,100,167552,0.6116,0.4196,0.1799,157977.1799,21.0000,3.2938
+python3 tests/reproduce.py
+wall_seconds=4.880
+mean_ms forward=0.609592 backward=0.403572 update=0.183947 peak_MiB=29.9062
+validation_nats=6.74279 -> 3.4579
+validation_tokens=6768 nats=3.53974 perplexity=34.458
+identical parameters and moments: True
+identical reported losses: True
+same seeded sample: True
