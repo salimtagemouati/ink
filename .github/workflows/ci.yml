@@ -1,0 +1,28 @@
+name: Ink verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check web/app.js
+      - run: make -j2 test
+      - run: make sanitize
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m pip install -r tests/requirements.txt
+          make oracle
+          make reproduce
