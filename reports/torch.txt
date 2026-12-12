@@ -1,0 +1,13 @@
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O3 -DNDEBUG tests/oracle.cpp -o bin/oracle -framework Accelerate
+python3 tests/oracle.py
+torch 2.15.0
+adamw independent gradients max_abs {'logits': 3.1366944313049316e-06, 'attention': 5.513429641723633e-07, 'loss': 9.5367431640625e-07, 'gradients': 2.9802322387695312e-06, 'norm': 2.86102294921875e-06, 'updates': 2.847611904144287e-05}
+adamw matched gradients max_abs {'logits': 3.1366944313049316e-06, 'attention': 5.513429641723633e-07, 'loss': 9.5367431640625e-07, 'gradients': 2.9802322387695312e-06, 'norm': 9.5367431640625e-07, 'updates': 1.1920928955078125e-07}
+sgd independent gradients max_abs {'logits': 2.473592758178711e-06, 'attention': 6.258487701416016e-07, 'loss': 0, 'gradients': 1.430511474609375e-06, 'norm': 1.9073486328125e-06, 'updates': 7.450580596923828e-09}
+sgd matched gradients max_abs {'logits': 2.473592758178711e-06, 'attention': 6.258487701416016e-07, 'loss': 0, 'gradients': 1.430511474609375e-06, 'norm': 9.5367431640625e-07, 'updates': 3.725290298461914e-09}
+python3 tests/validation.py
+byte split 135452 validation bytes 15051
+16 byte windows also present in train 896 of 15036
+32 byte windows also present in train 11 of 15020
+64 byte windows also present in train 0 of 14988
+tokens 6806 scored 6768 monitor 3.457895816218788 all complete windows 3.5397415474318925 ppl 34.45801227813457

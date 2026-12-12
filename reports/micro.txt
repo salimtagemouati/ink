@@ -1,0 +1,10 @@
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O3 -DNDEBUG tools/micro.cpp -o bin/micro -framework Accelerate
+bin/micro
+decode cached=0 generated=40 tokens_s=13759
+decode cached=1 generated=40 tokens_s=53124.7
+decode cached=0 generated=96 tokens_s=8407.24
+decode cached=1 generated=96 tokens_s=11327.2
+encode vocab=512 1MiB repeated_ms=58.5613 queue_ms=68.6964
+encode vocab=1024 1MiB repeated_ms=116.223 queue_ms=92.9908
+width=64 forward_op_ms qkv=0.00531875 attention=0.0491833 norm=0.010275 ffn=0.0609916 adamw_all_ms=0.166506
+width=320 forward_op_ms qkv=0.0636458 attention=0.100919 norm=0.076875 ffn=0.441229 adamw_all_ms=10.8133

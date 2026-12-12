@@ -1,0 +1,8 @@
+python3 tests/reproduce.py
+wall_seconds=4.702
+mean_ms forward=0.593666 backward=0.362162 update=0.190117 peak_MiB=17.875
+validation_nats=6.74279 -> 3.4579
+validation_tokens=6768 nats=3.53974 perplexity=34.458
+identical parameters and moments: True
+identical reported losses: True
+same seeded sample: True

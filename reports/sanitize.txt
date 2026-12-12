@@ -1,0 +1,8 @@
+c++ -std=c++20 -Wall -Wextra -Wpedantic -Isrc -DACCELERATE_NEW_LAPACK -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/tests.cpp -o bin/sanitize -framework Accelerate
+bin/sanitize
+shared projection checked=18 max_abs=5.34654e-05 relative_l2=4.33408e-05
+ops checked=42 max_abs=2.9847e-05 relative_l2=0.000105252
+attention checked=72 max_abs=3.82848e-05 relative_l2=0.000333152
+decoder checked=2276 max_abs=0.000202904 relative_l2=0.000699053
+overfit 5.98271 -> 0.00265709
+all C++ tests passed

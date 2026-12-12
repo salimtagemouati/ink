@@ -1,6 +1,8 @@
 #include "run.hpp"
+#include <csignal>
 #include <iostream>
 #include <map>
+static volatile std::sig_atomic_t stopping = 0;
 #include <sys/resource.h>
 
 using namespace ink;
@@ -51,6 +53,10 @@ struct Args {
         c.layers = number("--layers", c.layers);
         c.batch = number("--batch", c.batch);
         c.heads = number("--heads", c.heads);
+        c.accum = number("--accum", 1);
+        c.warmup = number("--warmup", 0);
+        c.horizon = number("--cosine", 0);
+        c.tied = number("--tied", 0);
         c.lr = real("--lr", c.lr);
         c.clip = real("--clip", c.clip);
         c.decay = real("--decay", c.decay);
@@ -129,20 +135,30 @@ void bench(Args &a) {
         cout << name << "," << parallel << "," << steps << "," << run.model.count() << ","
              << std::fixed << std::setprecision(4) << 1000 * p.forward / steps << ","
              << 1000 * p.backward / steps << "," << 1000 * p.update / steps << ","
-             << double(steps) * c.batch * c.context / seconds << "," << peak_mb() << "," << loss
-             << std::endl;
+             << double(steps) * c.batch * c.accum * c.context / seconds << "," << peak_mb() << ","
+             << loss << std::endl;
     }
 }
 void describe(const Run &r) {
     auto c = r.model.c;
+    std::string merges;
+    for (auto [a, b] : r.bpe.merges) {
+        merges += std::to_string(a) + "," + std::to_string(b) + "|";
+    }
+
     cout << "{\"step\":" << r.step << ",\"params\":" << r.model.count() << ",\"width\":" << c.width
          << ",\"layers\":" << c.layers << ",\"heads\":" << c.heads << ",\"context\":" << c.context
          << ",\"batch\":" << c.batch << ",\"vocab\":" << c.vocab << ",\"lr\":" << c.lr
+         << ",\"accum\":" << c.accum << ",\"warmup\":" << c.warmup << ",\"cosine\":" << c.horizon
+         << ",\"tied\":" << c.tied << ",\"chunked\":" << c.chunked << ",\"tokenizer\":\""
+         << std::hex << hash_bytes(merges) << std::dec << "\"" << ",\"hash\":\"" << std::hex
+         << r.hash << std::dec << "\""
          << ",\"optimizer\":\"" << (c.sgd ? "SGD" : "AdamW") << "\",\"history\":[";
     bool first = true;
     for (auto m : r.history) {
         cout << (first ? "" : ",") << "[" << m.step << "," << m.train << "," << m.val << ","
-             << m.tps << "," << m.grad << "]";
+             << m.tps << "," << m.grad << "," << m.rms << "," << m.rate << "," << m.forward_ms
+             << "," << m.backward_ms << "," << m.update_ms << "," << m.peak_mb << "]";
         first = false;
     }
     cout << "]}\n";
@@ -159,14 +175,17 @@ void infer(Args &a, Run &r, bool json) {
     if (prompt == "-")
         std::getline(std::cin, prompt, '\0');
     int n = a.number("--tokens", 80), k = a.number("--top-k", 30), seed = a.number("--seed", 42);
+    int cached = a.number("--cache", 1);
+    require(cached == 0 || cached == 1, "invalid cache setting");
     float temp = a.real("--temp", .8);
     int layer = a.number("--layer", 0), h = a.number("--head", 0);
     a.finish();
     auto &c = r.model.c;
     require(layer >= 0 && layer < c.layers && h >= 0 && h < c.heads && prompt.size() <= 65536,
             "invalid prompt, layer or head");
+    require(temp >= 0 && temp <= 10 && k >= 0, "invalid sampling options");
     auto input = r.bpe.encode(prompt);
-    auto output = generate(r.model, input, n, temp, k, {uint64_t(seed)});
+    auto output = generate(r.model, input, n, temp, k, {uint64_t(seed)}, cached);
     if (!json) {
         cout << r.bpe.decode(output) << "\n";
         return;
@@ -174,7 +193,8 @@ void infer(Args &a, Run &r, bool json) {
     auto ctx = window(input, c.context);
     int t = int(ctx.size());
     Vec p;
-    r.model.forward(ctx, t, layer, &p);
+    float rms;
+    auto logits = r.model.forward(ctx, t, layer, &p, nullptr, &rms);
     cout << "{\"step\":" << r.step << ",\"completion\":\""
          << hex_bytes(r.bpe.decode(IDs(output.begin() + input.size(), output.end())))
          << "\",\"tokens\":[";
@@ -183,17 +203,43 @@ void infer(Args &a, Run &r, bool json) {
     cout << "],\"attention\":[";
     for (int i = 0; i < t * t; i++)
         cout << (i ? "," : "") << p[h * t * t + i];
+    cout << "],\"rms\":" << rms << ",\"ids\":[";
+    for (int i = 0; i < t; i++)
+        cout << (i ? "," : "") << ctx[i];
+    cout << "],\"predictions\":[";
+    // Full-softmax probabilities at temperature one, before sampler filtering.
+    IDs order(c.vocab);
+    std::iota(order.begin(), order.end(), 0);
+    for (int i = 0; i < t; i++) {
+        float *row = &logits->data[i * c.vocab];
+        softmax(row, c.vocab);
+        std::partial_sort(order.begin(), order.begin() + 8, order.end(),
+                          [&](int a, int b) { return row[a] == row[b] ? a < b : row[a] > row[b]; });
+        cout << (i ? ",[" : "[");
+        for (int j = 0; j < 8; j++) {
+            int id = order[j];
+            cout << (j ? ",[" : "[") << id << ",\"" << hex_bytes(r.bpe.pieces[id]) << "\","
+                 << row[id] << "]";
+        }
+        cout << "]";
+    }
     cout << "]}\n";
 }
-void train(Run &r, const Data &data, const fs::path &path, int steps, int every) {
+void train(Clock::time_point started, Run &r, const Data &data, const fs::path &path, int steps,
+           int every) {
     auto &c = r.model.c;
     require(r.step + steps <= 100000000, "step limit exceeded");
     cout << "params=" << r.model.count() << " train_tokens=" << data.train.size()
          << " validation_tokens=" << data.val.size() << " vocab=" << c.vocab
          << " context=" << c.context << " batch=" << c.batch << "\n";
+    Timing timing;
+    int completed = 0;
     auto report = [&](float loss, float tps) {
         float val = evaluate(r.model, data.val);
-        r.history.push_back({r.step, loss, val, tps, r.grad});
+        float ms = completed ? 1000.f / completed : 0;
+        r.history.push_back({r.step, loss, val, tps, r.grad, r.rms, c.rate(r.step),
+                             float(timing.forward * ms), float(timing.backward * ms),
+                             float(timing.update * ms), float(peak_mb())});
         save(r, path);
         cout << "step=" << r.step << " train=" << loss << " val=" << val << " tok/s=" << tps
              << " grad=" << r.grad << std::endl;
@@ -202,24 +248,31 @@ void train(Run &r, const Data &data, const fs::path &path, int steps, int every)
         report(evaluate(r.model, data.train), 0);
     double sum = 0, seconds = 0;
     int count = 0;
-    Timing timing;
     for (int i = 1; i <= steps; i++) {
         auto start = Clock::now();
         sum += r.train_step(data.train, &timing);
         seconds += elapsed(start);
         count++;
-        if (r.step % every == 0 || i == steps) {
-            report(sum / count, double(count) * c.context * c.batch / seconds);
+        completed++;
+        if (r.step % every == 0 || i == steps || stopping) {
+            report(sum / count, double(count) * c.context * c.batch * c.accum / seconds);
             count = 0;
             sum = 0;
             seconds = 0;
+            if (stopping)
+                break;
         }
     }
-    cout << "mean_ms forward=" << timing.forward * 1000 / steps
-         << " backward=" << timing.backward * 1000 / steps
-         << " update=" << timing.update * 1000 / steps << " peak_MiB=" << peak_mb() << "\n";
+    double wall = elapsed(started);
+    cout << "wall_s=" << wall
+         << " end_to_end_tok_s=" << double(completed) * c.batch * c.context * c.accum / wall
+         << "\n";
+    cout << "mean_ms forward=" << timing.forward * 1000 / completed
+         << " backward=" << timing.backward * 1000 / completed
+         << " update=" << timing.update * 1000 / completed << " peak_MiB=" << peak_mb() << "\n";
 }
 int main(int argc, char **argv) try {
+    auto started = Clock::now();
     std::string cmd = argc > 1 ? argv[1] : "help";
     if (cmd == "help" || cmd == "--help") {
         cout << "ink train|resume|eval|generate|inspect|probe|bench [--model run.ink] [--data "
@@ -230,6 +283,7 @@ int main(int argc, char **argv) try {
                 "42\n"
              << "generate/probe: --prompt TEXT --tokens 80 --temp 0.8 --top-k 30 --layer 0 --head "
                 "0\n"
+             << "train: --accum 1 --warmup 0 --cosine 0 --tied 0   inference: --cache 1\n"
              << "runtime: --backend auto|portable|neon|blas --parallel 0|1   bench: --steps 30\n";
         return 0;
     }
@@ -253,7 +307,7 @@ int main(int argc, char **argv) try {
         return 0;
     }
     require(cmd == "train" || cmd == "resume" || cmd == "eval", "unknown command");
-    auto text = read_file(a.get("--data", "data/alice.txt"), 16 << 20);
+    auto text = read_file(a.get("--data", "data/alice.txt"), 64 << 20);
     if (cmd == "eval") {
         a.finish();
         auto r = load(file);
@@ -267,6 +321,7 @@ int main(int argc, char **argv) try {
     }
     int steps = a.number("--steps", 1000), every = a.number("--every", 25);
     require(steps > 0 && steps <= 10000000 && every > 0, "invalid steps or reporting interval");
+    std::signal(SIGINT, [](int) { stopping = 1; });
     WriterLock lock(file);
     if (cmd == "train") {
         require(!fs::exists(file), "checkpoint exists, use resume or another --model");
@@ -276,13 +331,13 @@ int main(int argc, char **argv) try {
         BPE bpe;
         Data data(text, bpe, c, true);
         Run r(c, std::move(bpe), seed, data.hash);
-        train(r, data, file, steps, every);
+        train(started, r, data, file, steps, every);
     } else {
         a.finish();
         auto r = load(file);
         require(hash_bytes(text) == r.hash, "corpus mismatch");
         Data data(text, r.bpe, r.model.c, false);
-        train(r, data, file, steps, every);
+        train(started, r, data, file, steps, every);
     }
     return 0;
 } catch (const std::exception &e) {

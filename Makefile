@@ -42,3 +42,19 @@ bin/oracle: tests/oracle.cpp $(HEADERS) | bin
 	$(CXX) $(FLAGS) $(CXXFLAGS) $< -o $@ $(LIBS)
 oracle: bin/oracle
 	$(PYTHON) tests/oracle.py
+	$(PYTHON) tests/validation.py
+
+.PHONY: micro
+micro: bin/micro
+	bin/micro
+bin/micro: tools/micro.cpp $(HEADERS) | bin
+	$(CXX) $(FLAGS) $(CXXFLAGS) $< -o $@ $(LIBS)
+
+.PHONY: tsan
+tsan: | bin
+	$(CXX) $(FLAGS) -O1 -g -fsanitize=thread tests/tests.cpp -o bin/tsan $(LIBS)
+	bin/tsan
+
+.PHONY: scale
+scale: bin/ink
+	$(PYTHON) tools/scale.py

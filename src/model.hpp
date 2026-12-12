@@ -1,6 +1,8 @@
 #pragma once
 #include "tensor.hpp"
 #include <cstdint>
+#include <queue>
+#include <string_view>
 #include <unordered_map>
 namespace ink {
 struct Random {
@@ -29,7 +31,7 @@ struct BPE {
         pieces.push_back(pieces[a] + pieces[b]);
         merges.emplace_back(a, b);
     }
-    static IDs bytes(const std::string &s) {
+    static IDs bytes(std::string_view s) {
         IDs ids;
         ids.reserve(s.size());
         for (unsigned char c : s)
@@ -47,10 +49,56 @@ struct BPE {
         }
         ids.resize(dst);
     }
-    IDs encode(const std::string &s) const {
+    // Process lowest merge rank first, leftmost occurrence first within a rank.
+    // Stale edges are invalidated by the changed token IDs, which only increase.
+    IDs encode(std::string_view s) const {
+        if (merges.size() > 256)
+            return ranked(s);
         auto ids = bytes(s);
         for (size_t i = 0; i < merges.size(); i++)
             replace(ids, merges[i].first, merges[i].second, 256 + i);
+        return ids;
+    }
+    IDs ranked(std::string_view s) const {
+        auto ids = bytes(s);
+        if (s.size() < 2 || merges.empty())
+            return ids;
+        std::unordered_map<uint32_t, int> rank;
+        for (size_t i = 0; i < merges.size(); i++) {
+            auto [l, r] = merges[i];
+            rank.emplace((l << 16) | r, 256 + i);
+        }
+        using Edge = std::pair<int, int>;
+        std::priority_queue<Edge, std::vector<Edge>, std::greater<Edge>> pending;
+        IDs next(ids.size()), prev(ids.size());
+        std::iota(next.begin(), next.end(), 1);
+        std::iota(prev.begin(), prev.end(), -1);
+        int n = ids.size();
+        auto offer = [&](int i) {
+            if (i < 0 || next[i] >= n)
+                return;
+            auto it = rank.find((ids[i] << 16) | ids[next[i]]);
+            if (it != rank.end())
+                pending.emplace(it->second, i);
+        };
+        for (int i = 0; i < n; i++)
+            offer(i);
+        while (!pending.empty()) {
+            auto [token, i] = pending.top();
+            pending.pop();
+            int j = next[i];
+            auto [a, b] = merges[token - 256];
+            if (ids[i] != a || j >= n || ids[j] != b)
+                continue;
+            ids[i] = token;
+            ids[j] = -1;
+            next[i] = next[j];
+            if (next[i] < n)
+                prev[next[i]] = i;
+            offer(prev[i]);
+            offer(i);
+        }
+        ids.erase(std::remove(ids.begin(), ids.end(), -1), ids.end());
         return ids;
     }
     std::string decode(const IDs &ids) const {
@@ -59,7 +107,7 @@ struct BPE {
             s += pieces.at(id);
         return s;
     }
-    IDs fit(const std::string &s, int limit) {
+    IDs fit(std::string_view s, int limit) {
         require(merges.empty() && limit >= 256 && limit <= 4096, "invalid BPE fit");
         auto ids = bytes(s);
         while (size() < limit) {
@@ -89,7 +137,20 @@ struct Config {
     int vocab = 512, context = 48, width = 64, heads = 4, layers = 2, batch = 4;
     int sgd = 0;
     float lr = .002f, decay = .01f, clip = 1.f;
+    int accum = 1, warmup = 0, horizon = 0, tied = 0, chunked = 1;
+    float rate(int step) const {
+        if (warmup && step <= warmup)
+            return lr * step / warmup;
+        if (!horizon)
+            return lr;
+        double progress = double(std::min(step, horizon) - warmup) / (horizon - warmup);
+        return lr * (.55 + .45 * std::cos(3.141592653589793 * progress));
+    }
     void check() const {
+        require((chunked == 0 || chunked == 1) && accum >= 1 && accum <= 64 &&
+                    (tied == 0 || tied == 1) && warmup >= 0 && warmup <= 10000000 && horizon >= 0 &&
+                    horizon <= 10000000 && (!horizon || horizon > warmup),
+                "invalid accumulation, schedule or tying");
         require(vocab >= 256 && vocab <= 4096 && context >= 2 && context <= 256 && width >= 4 &&
                     width <= 512 && heads > 0 && heads <= 32 && width % heads == 0 && layers >= 1 &&
                     layers <= 12 && batch >= 1 && batch <= 64,
@@ -112,6 +173,50 @@ struct Param {
 };
 struct Block {
     Tensor s1, b1, qkv, out, s2, b2, up, down;
+};
+// Cache is local to one immutable model and one sequence. Absolute positions
+// require rebuilding the prefix whenever the context slides.
+struct KVCache {
+    struct Layer {
+        Vec keys, values;
+    };
+    std::vector<Layer> layers;
+    int used = 0;
+    void reset() {
+        used = 0;
+        layers.clear();
+    }
+    Tensor append(Tensor qkv, int l, const Config &c) {
+        int d = c.width, k = d / c.heads, t = qkv->rows;
+        require(!recording && used + t <= c.context && (!used || t == 1), "invalid cache append");
+        if (!used && !l)
+            layers.resize(c.layers);
+        auto &kv = layers.at(l);
+        kv.keys.resize((used + t) * d);
+        kv.values.resize((used + t) * d);
+        for (int i = 0; i < t; i++) {
+            auto p = qkv->data.data() + 3 * d * i;
+            std::copy_n(p + d, d, kv.keys.data() + (used + i) * d);
+            std::copy_n(p + 2 * d, d, kv.values.data() + (used + i) * d);
+        }
+        if (!used)
+            return attention(qkv, t, c.heads);
+        auto y = tensor(1, d);
+        Vec weights(used + 1);
+        for (int h = 0; h < d; h += k) {
+            for (int j = 0; j <= used; j++) {
+                float dot = 0;
+                for (int a = 0; a < k; a++)
+                    dot += qkv->data[h + a] * kv.keys[j * d + h + a];
+                weights[j] = dot * (1 / std::sqrt(float(k)));
+            }
+            softmax(weights.data(), used + 1);
+            for (int j = 0; j <= used; j++)
+                for (int a = 0; a < k; a++)
+                    y->data[h + a] += weights[j] * kv.values[j * d + h + a];
+        }
+        return y;
+    }
 };
 struct Model {
     Config c;
@@ -140,7 +245,7 @@ struct Model {
                               matrix(4 * d, d, true)});
         scale = param(1, d, -1);
         shift = param(1, d, 0);
-        head = matrix(d, c.vocab);
+        head = c.tied ? tok : matrix(d, c.vocab);
     }
     size_t count() const {
         size_t n = 0;
@@ -148,26 +253,40 @@ struct Model {
             n += p.x->data.size();
         return n;
     }
-    Tensor forward(const IDs &ids, int t, int layer = -1, Vec *capture = nullptr) const {
+    Tensor forward(const IDs &ids, int t, int layer = -1, Vec *capture = nullptr,
+                   KVCache *cache = nullptr, float *rms = nullptr) const {
+        if (cache)
+            require(!capture && ids.size() == size_t(t), "cache requires a single sequence");
         require(t > 0 && t <= c.context && !ids.empty() && ids.size() % t == 0 &&
                     ids.size() / t <= size_t(c.batch),
                 "invalid input shape");
         IDs indices(ids.size());
         for (size_t i = 0; i < ids.size(); i++)
-            indices[i] = i % t;
+            indices[i] = i % t + (cache ? cache->used : 0);
         auto x = add(gather(tok, ids), gather(pos, indices));
         for (int l = 0; l < c.layers; l++) {
             auto &b = blocks[l];
             auto qkv = matmul(norm(x, b.s1, b.b1), b.qkv);
-            auto a = attention(qkv, t, c.heads, l == layer ? capture : nullptr);
+            auto a = cache ? cache->append(qkv, l, c)
+                           : attention(qkv, t, c.heads, l == layer ? capture : nullptr);
             x = add(x, matmul(a, b.out));
             x = add(x, matmul(gelu(matmul(norm(x, b.s2, b.b2), b.up)), b.down));
         }
-        return matmul(norm(x, scale, shift), head);
+        if (cache)
+            cache->used += t;
+        if (rms) {
+            double sum = 0;
+            for (float v : x->data)
+                sum += double(v) * v;
+            *rms = std::sqrt(sum / x->data.size());
+        }
+        auto normalized = norm(x, scale, shift);
+        return c.tied ? project(normalized, tok) : matmul(normalized, head);
     }
     // Global clipping precedes both optimizers. Only projection matrices decay.
     float update(int step) {
         require(step > 0, "optimizer steps start at one");
+        float lr = c.rate(step);
         double ss = 0;
         for (auto &p : params) {
             require(p.x->grad.size() == p.x->data.size(), "missing gradient");
@@ -186,7 +305,7 @@ struct Model {
                     p.v[i] = .999f * p.v[i] + .001f * g * g;
                     g = p.m[i] * u / (std::sqrt(p.v[i] * v) + 1e-8f);
                 }
-                w -= c.lr * (g + decay * w);
+                w -= lr * (g + decay * w);
             }
         }
         return length;
@@ -218,12 +337,16 @@ inline int sample(Vec logits, float temperature, int topk, Random &rng) {
 inline IDs window(const IDs &ids, int t) {
     return IDs(ids.end() - std::min(int(ids.size()), t), ids.end());
 }
-inline IDs generate(const Model &model, IDs ids, int n, float temp, int k, Random rng) {
+inline IDs generate(const Model &model, IDs ids, int n, float temp, int k, Random rng,
+                    bool cached = true) {
+    KVCache cache;
     NoGrad guard;
     require(!ids.empty() && n >= 0 && n <= 4096, "empty prompt or invalid length");
     for (int i = 0; i < n; i++) {
-        auto ctx = window(ids, model.c.context);
-        auto logits = model.forward(ctx, int(ctx.size()));
+        if (cache.used == model.c.context)
+            cache.reset();
+        auto ctx = cache.used ? IDs{ids.back()} : window(ids, model.c.context);
+        auto logits = model.forward(ctx, int(ctx.size()), -1, nullptr, cached ? &cache : nullptr);
         ids.push_back(
             sample(Vec(logits->data.end() - model.c.vocab, logits->data.end()), temp, k, rng));
     }

@@ -237,7 +237,99 @@ void parity() {
     }
     parallel = false;
 }
+void extended() {
+    Random rng{9827};
+    for (int trial = 0; trial < 12; trial++) {
+        std::string s;
+        for (int i = 0; i < 2000; i++)
+            s += char(rng.next() % 8);
+        BPE b;
+        auto original = b.fit(s, 340);
+        require(original == b.ranked(s), "priority queue vs repeated merge");
+        std::reverse(s.begin(), s.end());
+        auto slow = BPE::bytes(s);
+        int id = 256;
+        for (auto [a, d] : b.merges)
+            BPE::replace(slow, a, d, id++);
+        require(slow == b.ranked(s), "unseen sequence encoding");
+    }
+    Config cfg{260, 8, 8, 2, 1, 2};
+    BPE a, b;
+    std::string prefix(900, 'a');
+    Data one(prefix + std::string(100, 'b'), a, cfg, true);
+    cfg.vocab = 260;
+    Data two(prefix + std::string(100, 'c'), b, cfg, true);
+    require(one.train == two.train && a.merges == b.merges && one.val != two.val,
+            "validation leak");
+    cfg.vocab = 256;
+    cfg.warmup = 2;
+    cfg.horizon = 8;
+    near(cfg.rate(1), cfg.lr / 2);
+    near(cfg.rate(2), cfg.lr);
+    near(cfg.rate(5), cfg.lr * .55);
+    near(cfg.rate(8), cfg.lr * .1);
+    near(cfg.rate(19), cfg.lr * .1);
+    for (int tie : {0, 1}) {
+        cfg.tied = tie;
+        cfg.batch = 4;
+        cfg.accum = 1;
+        Run large(cfg, BPE(), 42, 125);
+        cfg.batch = 2;
+        cfg.accum = 2;
+        Run micro(cfg, BPE(), 42, 125);
+        IDs ids(101);
+        for (auto &id : ids)
+            id = rng.next() % 256;
+        near(large.train_step(ids), micro.train_step(ids), 2e-5);
+        for (size_t i = 0; i < large.model.params.size(); i++) {
+            auto &x = large.model.params[i].x, &y = micro.model.params[i].x;
+            for (size_t j = 0; j < x->grad.size(); j++) {
+                near(x->grad[j], y->grad[j], .00002);
+                near(x->data[j], y->data[j], .00002);
+            }
+        }
+        auto file = fs::temp_directory_path() / ("ink-v2-" + std::to_string(getpid()));
+        save(micro, file);
+        auto resumed = load(file);
+        require(resumed.model.c.accum == 2 && resumed.model.c.horizon == 8 &&
+                    resumed.model.c.tied == tie,
+                "lost schedule");
+        for (int i = 0; i < 10; i++)
+            near(micro.train_step(ids), resumed.train_step(ids), 0);
+        fs::remove(file);
+        NoGrad guard;
+        KVCache cache;
+        IDs prefixIds;
+        for (int i = 0; i < 8; i++) {
+            prefixIds.push_back(ids[i]);
+            auto actual = micro.model.forward({ids[i]}, 1, -1, nullptr, &cache);
+            auto full = micro.model.forward(prefixIds, i + 1);
+            for (int j = 0; j < 256; j++)
+                near(actual->data[j], full->data[i * 256 + j], .00003);
+        }
+        auto &m = micro.model;
+        require(generate(m, {3, 4}, 20, .8f, 15, {7}, true) ==
+                    generate(m, {3, 4}, 20, .8f, 15, {7}, false),
+                "cache overflow replay");
+    }
+    auto x = tensor(2, 3), w = tensor(4, 3);
+    for (auto v : {x, w})
+        for (float &f : v->data)
+            f = rng.uniform();
+    gradcheck(
+        "shared projection", {x, w},
+        [&] { return cross_entropy(project(add(x, gather(w, {1, 1})), w), {2, 3}); }, .002, .0002);
+    auto tiny = tensor(2, 4), s = tensor(1, 4), b0 = tensor(1, 4);
+    tiny->data.assign(8, 1);
+    s->data.assign(4, 1);
+    auto loss = cross_entropy(norm(tiny, s, b0), {0, 2});
+    backward(loss);
+    for (float g : tiny->grad)
+        require(std::isfinite(g), "zero variance");
+}
+
 int main() try {
+    extended();
     tokenizer();
     primitives();
     gradients();

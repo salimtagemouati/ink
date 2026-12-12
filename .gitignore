@@ -5,3 +5,6 @@
 *.copying
 __pycache__/
 .DS_Store
+/runs/
+/.venv/
+/.ruff_cache/

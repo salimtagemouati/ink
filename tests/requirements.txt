@@ -1,0 +1,3 @@
+# Optional independent verification environment only.
+torch==2.15.0
+numpy==2.5.5

@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <numeric>
@@ -96,7 +97,7 @@ inline Tensor tensor(int r, int c) {
 }
 
 // One fresh gradient per reachable node. Shared leaves receive the sum over every edge.
-inline void backward(const Tensor &loss) {
+inline void backward(const Tensor &loss, float seed = 1, bool accumulate = false) {
     require(loss->data.size() == 1, "backward expects a scalar");
     std::vector<Tensor> topo;
     std::unordered_set<Node *> seen;
@@ -105,11 +106,12 @@ inline void backward(const Tensor &loss) {
             return;
         for (auto &p : x->parents)
             self(self, p);
-        x->grad.assign(x->data.size(), 0);
+        if (!accumulate || x->pull || x->grad.empty())
+            x->grad.assign(x->data.size(), 0);
         topo.push_back(x);
     };
     visit(visit, loss);
-    loss->grad[0] = 1;
+    loss->grad[0] = seed;
     for (auto it = topo.rbegin(); it != topo.rend(); ++it)
         if ((*it)->pull)
             (*it)->pull((*it)->grad);
@@ -122,6 +124,18 @@ inline Tensor matmul(Tensor x, Tensor w) {
     y->track({x, w}, [=](const Vec &g) {
         gemm(g.data(), w->data.data(), x->grad.data(), m, n, k, false, true);
         gemm(x->data.data(), g.data(), w->grad.data(), k, m, n, true, false);
+    });
+    return y;
+}
+// Output projection with the embedding table as a shared, transposed weight.
+inline Tensor project(Tensor x, Tensor w) {
+    int m = x->rows, k = x->cols, n = w->rows;
+    require(k == w->cols, "projection shape mismatch");
+    auto y = tensor(m, n);
+    gemm(x->data.data(), w->data.data(), y->data.data(), m, k, n, false, true);
+    y->track({x, w}, [=](const Vec &g) {
+        gemm(g.data(), w->data.data(), x->grad.data(), m, n, k);
+        gemm(g.data(), x->data.data(), w->grad.data(), n, m, k, true, false);
     });
     return y;
 }
