@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ink · Model lab</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <img src="/mark.svg" width="34" height="34" alt="" /><b>Ink</b
+        ><span class="slash">/</span> Model lab
+        <div class="status">
+          <span id="dot"></span
+          ><span id="status" role="status">Connecting</span>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="top">
+        <div>
+          <h1 id="name">Checkpoint</h1>
+          <p id="meta"></p>
+        </div>
+        <div class="actions">
+          <select id="steps" aria-label="Training steps">
+            <option value="250">250 steps</option>
+            <option selected value="1000">1,000 steps</option>
+            <option value="2500">2,500 steps</option>
+            <option value="5000">5,000 steps</option>
+          </select>
+          <button id="train" disabled>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3 1l12 7-12 7Z" fill="currentColor" /></svg
+            ><span>Continue training</span>
+          </button>
+        </div>
+      </section>
+      <div id="error" role="alert" hidden></div>
+      <div class="grid">
+        <section class="loss panel">
+          <div class="line">
+            <h2>Loss</h2>
+            <select id="range" aria-label="Loss history">
+              <option value="0">All steps</option>
+              <option value="500">Last 500</option>
+              <option value="1000">Last 1,000</option>
+            </select>
+          </div>
+          <div class="legend">
+            <div>
+              <span class="key train">Training</span><strong id="tr">—</strong>
+            </div>
+            <div>
+              <span class="key val">Validation</span><strong id="va">—</strong>
+            </div>
+            <div><span>Step</span><strong id="step">—</strong></div>
+          </div>
+          <div class="plot">
+            <canvas
+              id="chart"
+              tabindex="0"
+              role="img"
+              aria-label="Loss in nats per token. Use arrow keys to inspect steps."
+            ></canvas>
+          </div>
+          <div class="footer">
+            <span id="reading" aria-live="polite">Nats per token</span
+            ><span id="speed"></span>
+          </div>
+        </section>
+        <section class="attn panel">
+          <div class="line">
+            <h2>Attention</h2>
+            <div class="selectors">
+              <select aria-label="Layer" id="layer"></select
+              ><select aria-label="Head" id="head"></select>
+            </div>
+          </div>
+          <div class="matrix">
+            <canvas
+              id="map"
+              tabindex="0"
+              role="img"
+              aria-label="Causal attention for the prompt. Use arrow keys to inspect weights."
+            ></canvas>
+          </div>
+          <div class="footer">
+            <span id="weight" aria-live="polite">Query → key</span
+            ><span class="scale"
+              >0
+              <i></i>
+              1</span
+            >
+          </div>
+        </section>
+        <section class="generate panel">
+          <div class="controls">
+            <h2>Generate text</h2>
+            <form>
+              <label for="prompt">Prompt</label>
+              <textarea id="prompt" rows="2" required maxlength="2048">
+Alice was beginning to get very tired</textarea>
+              <div class="params">
+                <label
+                  >Temp<input
+                    id="temp"
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    max="2"
+                    value="0.75"
+                    required
+                /></label>
+                <label
+                  >Top k<input
+                    id="k"
+                    type="number"
+                    min="0"
+                    max="4096"
+                    value="30"
+                    required
+                /></label>
+                <label
+                  >Tokens<input
+                    id="tokens"
+                    type="number"
+                    min="1"
+                    max="256"
+                    value="80"
+                    required
+                /></label>
+                <label
+                  >Seed<input
+                    id="seed"
+                    type="number"
+                    min="0"
+                    max="2147483647"
+                    value="42"
+                    required
+                /></label>
+              </div>
+              <button id="generate" type="submit" disabled>
+                Generate <span aria-hidden="true">↗</span>
+              </button>
+            </form>
+          </div>
+          <div class="output">
+            <div class="line">
+              <h2>Completion</h2>
+              <span id="sampleInfo"></span>
+            </div>
+            <div class="prose" aria-live="polite"><span id="prefix"></span><span id="completion"></span></div>
+            <p id="hint">
+              Attention shows the submitted prompt. Select a layer and head to
+              explore its tokens.
+            </p>
+          </div>
+        </section>
+      </div>
+      <footer><span id="detail"></span><span>Ink · C++20</span></footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,7 @@
+/bin/
+/*.ink
+*.lock
+*.tmp.*
+*.copying
+__pycache__/
+.DS_Store

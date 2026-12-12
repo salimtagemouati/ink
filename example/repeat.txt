@@ -1,0 +1,7 @@
+wall_seconds=4.773
+mean_ms forward=0.601529 backward=0.375326 update=0.190335 peak_MiB=27.75
+validation_nats=6.74279 -> 3.4579
+validation_tokens=6768 nats=3.53974 perplexity=34.458
+identical parameters and moments: True
+identical reported losses: True
+same seeded sample: True
