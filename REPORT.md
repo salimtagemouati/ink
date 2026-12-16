@@ -4,7 +4,7 @@
 
 Keep the CPU implementation and the original 167,552-parameter checkpoint as the default. Add cached decoding, optional tying, accumulation and step-based schedules. Retain the original small-vocabulary encoder. Use a ranked encoder for larger vocabularies. Keep Metal isolated as an experiment. The scale trials showed that more parameters fit comfortably, but a larger model trained briefly on one book did not beat the longer baseline run.
 
-The original tree is preserved locally at **v0.1.0**, commit `a3ef1ce`. Its [original report](RESULTS.md) and [raw log](example/train.log) remain unchanged. All tests and experiments below ran locally on an Apple M5 MacBook Air, 10 CPU cores, 16 GiB unified memory, native arm64, Apple Clang 21.0.0 with C++20 and `-O3 -DNDEBUG` unless a sanitizer build is specified. Verification used Python 3.13 and PyTorch 2.15.0 on CPU. No remote CI job or publication was performed.
+The original tree is preserved locally at **v0.1.0**, commit `a3ef1ce`. Its [original report](RESULTS.md) and [raw log](example/train.log) remain unchanged. All tests and experiments below ran locally on an Apple M5 MacBook Air, 10 CPU cores, 16 GiB unified memory, native arm64, Apple Clang 21.0.0 with C++20 and `-O3 -DNDEBUG` unless a sanitizer build is specified. Verification used Python 3.13 and PyTorch 2.15.0 on CPU. GitHub Actions now runs the test suite on Linux and macOS, and replays the saved experiment exactly on macOS arm64.
 
 ## 1. Baseline audit
 
@@ -87,11 +87,11 @@ The numerical suite passed all three sanitizer checks. They cover the exercised 
 
 The original UI coupled a single path to the last available model. Missing data could lead to accidental continuation of the wrong experiment. The server now tracks named run IDs and rejects stale actions. Only one local training or benchmark job can run per server. During preparation, controls wait for the first saved checkpoint. Named runs retain the data digest, settings, logs and invocation history. The replay tool reads known flags and actual final step, never executes a serialized shell command, and compared a browser-created 500-step run byte-for-byte on weights and moments.
 
-HTTP tests cover invalid configurations, a custom dataset, stop and resume, attempted concurrent writes, read-only snapshots, comparison, token rankings, profiling and invalid origin rejection. Ardia checks exercised experiment creation, changing the predicted token position, snapshot and comparison, the CPU profile, switching to the actual 10M checkpoint and responsive geometry at 320, 390, 768 and desktop widths. Physical touch and screen-reader testing remain open.
+HTTP tests cover invalid configurations, a custom dataset, stop and resume, attempted concurrent writes, read-only snapshots, comparison, token rankings, profiling and invalid origin rejection. Manual browser checks (in the Ardia browser) exercised experiment creation, changing the predicted token position, snapshot and comparison, the CPU profile, switching to the actual 10M checkpoint and responsive geometry at 320, 390, 768 and desktop widths. Physical touch and screen-reader testing remain open.
 
 ## 5. Remaining risks and next measurements
 
 1. **Generalization.** Evaluate multiple seeds on independently sourced training and test books. Fix a token budget, optimizer policy and evaluation suite before comparing sizes. Do not use the current monitor for independent model selection claims.
 2. **Scale.** Replace prefix sampling with a representative training-only sample and stream encoded shards if corpora exceed the current cap. Benchmark gradient and optimizer memory traffic. Inspection and inference still load the full optimizer state.
 3. **Reliability.** The server is for trusted local use. It has shared selection across tabs, no authentication, no remote deployment controls and no multi-user isolation. Reports are checkpoint snapshots. Very frequent reporting can dominate runtime and disk writes. Use dedicated run folders.
-4. **Portability.** CI is configured for Linux and macOS. Only this M5 was run locally. Exact floating-point replay across other CPUs, compilers and Accelerate releases remains unverified. The code license is staged for local review before publication.
+4. **Portability.** CI is configured for Linux and macOS. Exact replay of the saved example is checked on this M5 and on GitHub's macOS arm64 runners. Replay across other CPUs, compilers and BLAS builds remains unverified, so `make reproduce` reports but does not enforce it there.

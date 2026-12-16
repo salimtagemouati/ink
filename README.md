@@ -12,7 +12,7 @@ On one 16 GiB M5 MacBook Air the included **167,552-parameter** run trained thro
 
 ## Start in a minute
 
-Use a native arm64 shell with Apple Command Line Tools, Make and Python 3.10+. Run `xcode-select --install` if the toolchain is missing. From the extracted repository directory, run
+Use a native arm64 shell with Apple Command Line Tools, Make and Python 3.10+. Run `xcode-select --install` if the toolchain is missing. From the repository directory, run
 
 ```sh
 make

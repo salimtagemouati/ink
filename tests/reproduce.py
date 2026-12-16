@@ -1,6 +1,7 @@
 """Repeat the shipped experiment in a temporary directory, leaving user runs alone."""
 
 import json
+import platform
 import subprocess
 import tempfile
 from pathlib import Path
@@ -35,12 +36,21 @@ with tempfile.TemporaryDirectory() as tmp:
     def state(path):
         return path.read_bytes()[-12 * result["params"] - 8 : -8]
 
-    print("identical parameters and moments:", state(model) == state(EXAMPLE))
-    print(
-        "identical reported losses:",
-        [r[:3] for r in history] == [r[:3] for r in expected["history"]],
-    )
-    print(
-        "same seeded sample:",
-        command("generate", model) == command("generate", EXAMPLE),
-    )
+    checks = {
+        "identical parameters and moments": state(model) == state(EXAMPLE),
+        "identical reported losses": [r[:3] for r in history]
+        == [r[:3] for r in expected["history"]],
+        "same seeded sample": command("generate", model) == command("generate", EXAMPLE),
+    }
+    for name, ok in checks.items():
+        print(f"{name}: {ok}")
+
+    # The example was trained on macOS arm64 with Accelerate, and CI on GitHub's
+    # macOS arm64 runners replays it bit for bit, so there a mismatch is a failure.
+    # Other CPUs, compilers and BLAS builds can drift in the last float bits, so
+    # elsewhere the comparison is reported but not enforced.
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        failed = [name for name, ok in checks.items() if not ok]
+        assert not failed, f"exact replay failed on macOS arm64: {failed}"
+    elif not all(checks.values()):
+        print("note: exact replay is only expected on macOS arm64; small drift here is normal")
