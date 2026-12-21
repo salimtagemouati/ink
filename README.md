@@ -1,6 +1,6 @@
 # Ink · An Apple Silicon language model lab
 
-[![Ink verification](https://github.com/salimtagemouati/ink/actions/workflows/ci.yml/badge.svg)](https://github.com/salimtagemouati/ink/actions/workflows/ci.yml) ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white) ![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-000000?logo=apple&logoColor=white) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+[![Ink verification](https://github.com/salimtagemouati/ink/actions/workflows/ci.yml/badge.svg)](https://github.com/salimtagemouati/ink/actions/workflows/ci.yml)
 
 **Train a Transformer, inspect one attention head, then check the math against an independent implementation.** Ink is a C++20 decoder with handwritten reverse-mode differentiation, byte-level BPE and a local browser lab. The runtime uses no machine learning framework. PyTorch lives in two optional verification scripts.
 
